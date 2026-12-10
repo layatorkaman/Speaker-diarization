@@ -1,22 +1,25 @@
-
+from app.diarization import diarize_audio
 from pathlib import Path
 from uuid import uuid4
 from contextlib import asynccontextmanager
+from app.config import UPLOAD_DIR, LOG_FILE, MAX_FILE_SIZE
 
-import soundfile as sf
-import numpy as np
-import torch
-
+import logging
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 
 from app.model import load_model
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler("app.log", encoding="utf-8")
+    ]
+)
 
-# Upload settings
-UPLOAD_DIR = Path("uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+logger = logging.getLogger(__name__)
 
-MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 
 
 # Load model when application starts
@@ -60,6 +63,11 @@ async def upload_audio(file: UploadFile = File(...)):
 
     # Read uploaded file
     content = await file.read()
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is empty"
+        )
 
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
@@ -71,6 +79,7 @@ async def upload_audio(file: UploadFile = File(...)):
     file_path = UPLOAD_DIR / saved_filename
 
     file_path.write_bytes(content)
+    logger.info("Audio file uploaded: %s", saved_filename)
 
     await file.close()
 
@@ -84,7 +93,12 @@ async def upload_audio(file: UploadFile = File(...)):
 
 
 @app.post("/diarize/{filename}")
-def diarize_audio(filename: str, request: Request):
+def diarize_audio_endpoint(filename: str, request: Request):
+    if Path(filename).name != filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid filename"
+        )
 
     file_path = UPLOAD_DIR / filename
 
@@ -95,36 +109,25 @@ def diarize_audio(filename: str, request: Request):
         )
 
     pipeline = request.app.state.pipeline
+    logger.info("Starting diarization for file: %s", filename)
 
-    # Read audio file using SoundFile
-    waveform, sample_rate = sf.read(
-        str(file_path),
-        dtype="float32"
-    )
+    try:
+        segments = diarize_audio(file_path, pipeline)
+        logger.info("Diarization completed for file: %s", filename)
 
-    # Convert audio shape to (channels, samples)
-    if waveform.ndim == 1:
-        waveform = waveform[np.newaxis, :]
-    else:
-        waveform = waveform.T
+    except ValueError as e:
+        logger.warning("Invalid audio file %s: %s", filename, e)
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
 
-    # Prepare audio for Pyannote
-    audio = {
-        "waveform": torch.from_numpy(waveform),
-        "sample_rate": sample_rate
-    }
-
-    # Run speaker diarization
-    diarization = pipeline(audio).speaker_diarization
-
-    segments = []
-
-    for turn, _, speaker in diarization.itertracks(yield_label=True):
-        segments.append({
-            "start": round(turn.start, 2),
-            "end": round(turn.end, 2),
-            "speaker": speaker
-        })
+    except Exception:
+        logger.exception("Unexpected error during diarization: %s", filename)
+        raise HTTPException(
+            status_code=500,
+            detail="An error occurred during audio processing"
+        )
 
     return {
         "filename": filename,

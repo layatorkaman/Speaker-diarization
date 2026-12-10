@@ -3,3 +3,8 @@ fastapi
 uvicorn[standard]
 python-multipart
 python-dotenv
+torch
+soundfile
+numpy
+pytest
+httpx

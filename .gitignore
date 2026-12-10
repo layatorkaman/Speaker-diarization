@@ -31,3 +31,6 @@ Thumbs.db
 # Uploaded audio files
 uploads/*
 !uploads/.gitkeep
+
+# Log files
+app.log
